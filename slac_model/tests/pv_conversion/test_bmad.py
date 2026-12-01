@@ -67,6 +67,30 @@ class TestQuadrupole:
     def test_bact_is_bctrl_alias(self):
         assert bmad_cnv.get_quadrupole_bact is bmad_cnv.get_quadrupole_bctrl
 
+    @pytest.mark.parametrize("element_name", ["MQ", "MSQ"])
+    @pytest.mark.parametrize("field_master", [False, True])
+    def test_multipole_strength(self, simulator, element_name, field_master):
+        attrs = simulator.ele_gen_attribs("QF")
+        simulator.cmd(f"set ele {element_name} field_master = {field_master}")
+        strength = attrs["B1_GRADIENT"] * attrs["L"] if field_master else 0.3
+        simulator.cmd(f"set ele {element_name} k1l = {strength}")
+
+        expected = bmad_cnv.get_quadrupole_bctrl(simulator, "QF")
+        assert bmad_cnv.get_quadrupole_bctrl(simulator, element_name) == pytest.approx(
+            expected
+        )
+
+        original_tilt, = simulator.evaluate(f"ele::{element_name}[t1]")
+        for value in (-0.05, 0.0, 0.05):
+            bmad_cnv.set_quadrupole_bctrl(simulator, element_name, value)
+            assert bmad_cnv.get_quadrupole_bctrl(
+                simulator, element_name
+            ) == pytest.approx(value)
+            actual_strength, = simulator.evaluate(f"ele::{element_name}[k1l]")
+            assert actual_strength == pytest.approx(strength * value / expected)
+            actual_tilt, = simulator.evaluate(f"ele::{element_name}[t1]")
+            assert actual_tilt == pytest.approx(original_tilt)
+
 
 class TestSolenoid:
     def test_get_bctrl(self, simulator):
@@ -210,15 +234,27 @@ class TestKlystron:
     def test_pact_is_pdes_alias(self):
         assert bmad_cnv.get_klystron_pact is bmad_cnv.get_klystron_pdes
 
-    def test_stat_roundtrip(self, simulator):
-        bmad_cnv.set_klystron_stat(simulator, "KLYS_OVL", 0)
-        assert bmad_cnv.get_klystron_stat(simulator, "KLYS_OVL") == 0
-        bmad_cnv.set_klystron_stat(simulator, "KLYS_OVL", 1)
-        assert bmad_cnv.get_klystron_stat(simulator, "KLYS_OVL") == 1
+    def test_beamcode1_stat_on(self, simulator):
+        """PV == 1 turns the BEAMCODE1 station on."""
+        bmad_cnv.set_klystron_beamcode1_stat(simulator, "KLYS_OVL", 1.0)
+        assert bmad_cnv.get_klystron_beamcode1_stat(simulator, "KLYS_OVL") == 1.0
 
-    def test_stat_invalid_value_raises(self, simulator):
-        with pytest.raises(ValueError):
-            bmad_cnv.set_klystron_stat(simulator, "KLYS_OVL", 5)
+    @pytest.mark.parametrize("pv_value", [0.0, 2.0, 4.0])
+    def test_beamcode1_stat_off(self, simulator, pv_value):
+        """Any PV value other than 1 leaves BEAMCODE1 station off (no ValueError)."""
+        bmad_cnv.set_klystron_beamcode1_stat(simulator, "KLYS_OVL", pv_value)
+        assert bmad_cnv.get_klystron_beamcode1_stat(simulator, "KLYS_OVL") == 0.0
+
+    def test_beamcode2_stat_on(self, simulator):
+        """PV == 2 turns the BEAMCODE2 station on."""
+        bmad_cnv.set_klystron_beamcode2_stat(simulator, "KLYS_OVL", 2.0)
+        assert bmad_cnv.get_klystron_beamcode2_stat(simulator, "KLYS_OVL") == 2.0
+
+    @pytest.mark.parametrize("pv_value", [0.0, 1.0, 4.0])
+    def test_beamcode2_stat_off(self, simulator, pv_value):
+        """Any PV value other than 2 leaves BEAMCODE2 station off (no ValueError)."""
+        bmad_cnv.set_klystron_beamcode2_stat(simulator, "KLYS_OVL", pv_value)
+        assert bmad_cnv.get_klystron_beamcode2_stat(simulator, "KLYS_OVL") == 0.0
 
 
 class TestScreenImage:

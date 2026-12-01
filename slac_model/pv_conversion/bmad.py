@@ -8,6 +8,7 @@ from pytao import Tao
 
 from . import _screen_common
 from ._screen_common import histogram_screen_image
+from .utils import get_magnetic_rigidity
 
 def validate_element(element_type: str):
     def decorator(func):
@@ -112,12 +113,40 @@ def _make_element_attribute_funcs(element_type, field_attr, to_pv, from_pv):
     return get_bctrl, set_bctrl
 
     
-get_quadrupole_bctrl, set_quadrupole_bctrl = _make_element_attribute_funcs(
+_get_quadrupole_bctrl, _set_quadrupole_bctrl = _make_element_attribute_funcs(
     element_type="quadrupole",
     field_attr="B1_GRADIENT",
     to_pv=lambda attrs: -attrs["B1_GRADIENT"] * attrs["L"] * 10,
     from_pv=lambda attrs, value: -value / (attrs["L"] * 10),
 )
+
+
+def _multipole_quadrupole_scale(simulator: Tao, element_name: str) -> float:
+    """Convert K1L to the electron-beam quadrupole PV convention in kG."""
+    attrs = simulator.ele_gen_attribs(element_name)
+    # With field_master, K1L is an integrated gradient in T, not normalized 1/m.
+    if attrs["field_master"]:
+        return -10.0
+    return get_magnetic_rigidity(attrs["P0C"])
+
+
+def get_quadrupole_bctrl(simulator: Tao, element_name: str) -> float:
+    """Read a quadrupole or thin multipole's integrated quadrupole strength."""
+    if simulator.ele_head(element_name)["key"].lower() == "multipole":
+        strength, = simulator.evaluate(f"ele::{element_name}[k1l]")
+        return float(strength) * _multipole_quadrupole_scale(simulator, element_name)
+    return _get_quadrupole_bctrl(simulator, element_name)
+
+
+def set_quadrupole_bctrl(simulator: Tao, element_name: str, value: float):
+    """Set integrated quadrupole strength without changing multipole tilt."""
+    if simulator.ele_head(element_name)["key"].lower() == "multipole":
+        strength = value / _multipole_quadrupole_scale(simulator, element_name)
+        set_element_attribute(simulator, element_name, "K1L", strength)
+        return
+    _set_quadrupole_bctrl(simulator, element_name, value)
+
+
 get_quadrupole_bact = get_quadrupole_bctrl
 
 get_solenoid_bctrl, set_solenoid_bctrl = _make_element_attribute_funcs(
@@ -236,14 +265,64 @@ def set_cavity_modecfg(simulator: Tao, element_name: str, value: str):
     else:
         raise ValueError(f"Invalid value for CavityMODECFGVariable: {value}")
 
-def _klystron_stat_from_pv(value: int) -> int:
-    if value not in (0, 1):
-        raise ValueError("Status must be 0 (off) or 1 (on)")
-    # overlay control vars are numeric; Bmad's "set ele" rejects a Python bool.
-    return int(value == 0)
+def _make_klystron_beamcode_stat_funcs(on_value: int):
+    # Production BEAMCODE{1,2}_STAT is a float (0.0, 1.0, 2.0, 4.0 bypassed, ...).
+    # Only the beamcode's on-value maps to IN_USE=1; everything else is off.
+    def from_pv(value) -> int:
+        return 1 if value == on_value else 0
 
-get_klystron_enld, set_klystron_enld = _make_overlay_funcs("ENLD_MEV")
-get_klystron_pdes, set_klystron_pdes = _make_overlay_funcs("PHASE_DEG")
+    def to_pv(in_use) -> float:
+        return float(on_value) if in_use == 1 else 0.0
+
+    return _make_overlay_funcs("IN_USE", to_val=to_pv, from_val=from_pv)
+
+
+_get_klystron_enld_overlay, _set_klystron_enld_overlay = _make_overlay_funcs("ENLD_MEV")
+_get_klystron_pdes_overlay, _set_klystron_pdes_overlay = _make_overlay_funcs("PHASE_DEG")
+
+
+def _is_lcavity(simulator: Tao, element_name: str) -> bool:
+    return simulator.ele_head(element_name)["key"].lower() == "lcavity"
+
+
+def get_klystron_enld(simulator: Tao, element_name: str) -> float:
+    """Read klystron ENLD in MeV.
+
+    K-stations drive an overlay carrying ENLD_MEV; special LCAV devices
+    like L0A/L0B are standalone Lcavity elements in Bmad, so their
+    ENLD-equivalent is VOLTAGE * 1e-6.
+    """
+    if _is_lcavity(simulator, element_name):
+        return get_element_attribute(simulator, element_name, "VOLTAGE") * 1e-6
+    return _get_klystron_enld_overlay(simulator, element_name)
+
+
+def set_klystron_enld(simulator: Tao, element_name: str, value: float):
+    if _is_lcavity(simulator, element_name):
+        set_element_attribute(simulator, element_name, "VOLTAGE", value * 1e6)
+        return
+    _set_klystron_enld_overlay(simulator, element_name, value)
+
+
+def get_klystron_pdes(simulator: Tao, element_name: str) -> float:
+    """Read klystron PDES in degrees.
+
+    K-stations drive an overlay carrying PHASE_DEG; special LCAV devices
+    like L0A/L0B are standalone Lcavity elements in Bmad, which store
+    phase as PHI0 (rad / 2pi), so degrees = PHI0 * 360.
+    """
+    if _is_lcavity(simulator, element_name):
+        return get_element_attribute(simulator, element_name, "PHI0") * 360.0
+    return _get_klystron_pdes_overlay(simulator, element_name)
+
+
+def set_klystron_pdes(simulator: Tao, element_name: str, value: float):
+    if _is_lcavity(simulator, element_name):
+        set_element_attribute(simulator, element_name, "PHI0", value / 360.0)
+        return
+    _set_klystron_pdes_overlay(simulator, element_name, value)
+
+
 get_klystron_pact = get_klystron_pdes
 
 
@@ -258,8 +337,39 @@ def get_screen_image(simulator: Tao, element_name: str, shape, pixel_size):
 
 get_screen_image_array_size = _screen_common.get_screen_image_array_size
 get_screen_resolution = _screen_common.get_screen_resolution
-get_klystron_stat, set_klystron_stat = _make_overlay_funcs(
-    "IN_USE",
-    to_val=lambda b: 0 if b else 1,
-    from_val=_klystron_stat_from_pv,
+get_klystron_beamcode1_stat, set_klystron_beamcode1_stat = (
+    _make_klystron_beamcode_stat_funcs(on_value=1)
 )
+get_klystron_beamcode2_stat, set_klystron_beamcode2_stat = (
+    _make_klystron_beamcode_stat_funcs(on_value=2)
+)
+
+
+# ============================================================================
+# Limit and Control State Variables (Dummy Implementations)
+# ============================================================================
+# These are read-only properties that represent hardware limits and control state.
+# For Bmad (simulation), we return fixed dummy values that represent typical
+# operating limits.
+
+
+def get_bmin(simulator: Tao, element_name: str) -> float:
+    """Get minimum field strength for a magnet (dummy value for simulation)."""
+    return -100.0
+
+
+def get_bmax(simulator: Tao, element_name: str) -> float:
+    """Get maximum field strength for a magnet (dummy value for simulation)."""
+    return 100.0
+
+
+def get_control_state(simulator: Tao, element_name: str) -> str:
+    """Get control state of a magnet (dummy value: always 'Remote')."""
+    return "Remote"
+
+def get_bpm_tmit(simulator: Tao, element_name: str) -> float:
+    """Get total intensity (TMIT) from BPM.
+    
+    Returns dummy value for total beam charge in nC.
+    """
+    return 1.0
