@@ -61,6 +61,14 @@ def bdes_to_kmod(e_tot=None, effective_length=None, bdes=None, tao=None, element
     return bdes / effective_length / bp  # kG / m / kG m = 1/m^2
 
 
+def phase_advance(R, beta, alpha):
+    """
+    Compute phase advance of 2 x 2 (or 2 x n x 2 x 2) transport matrix R
+    with initial Twiss parameters beta and alpha both scalar (or both 2 x 1)
+    """
+    return np.arctan2(R[..., 0, 1], beta * R[..., 0, 0] - alpha * R[..., 0, 1])
+
+
 def propagate_twiss(twiss_init: np.ndarray, rmat: np.ndarray):
     """
     Propagates twiss parameters downstream given a transport rmat.
