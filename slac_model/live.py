@@ -1,3 +1,5 @@
+import warnings
+
 import slac_db.device as device
 
 
@@ -16,6 +18,18 @@ _MAGNET_DES_ATTRS = {
     "XCOR": ["BDES"],
     "YCOR": ["BDES"],
 }
+
+_BPM_MEAS_ACCESSORS = ("x", "y", "tmit")
+
+_PROF_MEAS_ACCESSORS = (
+    "image",
+    "n_bits",
+    "n_col",
+    "n_row",
+    "orient_x",
+    "orient_y",
+    "resolution",
+)
 
 
 def _extract_address(built_device, accessor):
@@ -57,12 +71,15 @@ def _klys_pvs(built_device, beamcode):
 
 
 def get_model_pvs(devices, beampath=None):
-    """Return a flat list of DES PVs for a list of MAD devices. The list
+    """Return a flat list of PVs for a list of MAD devices. The list
     can then be used to instantiate a LIVE model.
 
     Cavity-shaped entries (cs_name prefix in KLYS/ACCL/LCAV) contribute
-    their resolved amplitude, phase, and beamcode PVs when present.
-    Magnet entries contribute cs_name:BDES per device_type.
+    their resolved amplitude, phase, and beamcode DES PVs when present.
+    Magnet entries contribute cs_name:BDES per device_type. BPM
+    entries contribute their x, y, and tmit measurement PVs when
+    present. PROF entries contribute their image, n_bits, n_col,
+    n_row, orient_x, orient_y, and resolution PVs when present.
 
     Fetches every device's row + accessors in a single
     `slac_db.device.build_device(...)` call, then resolves PVs in
@@ -72,18 +89,23 @@ def get_model_pvs(devices, beampath=None):
         devices (list[str]): MAD device names (e.g. the return of
             `get_devices(beampath=..., device_type=...)`).
         beampath (str) optional: Beam path name used to resolve the
-            klystron beamcode (CU_HXR -> 1, CU_SXR -> 2). Required if
-            any device in the list is cavity-shaped.
+            klystron beamcode (CU_HXR -> 1, CU_SXR -> 2). Without it,
+            cavity-shaped devices are skipped with a warning.
 
     Returns:
         list[str]: PV names in input order; cavity entries contribute
             up to three PVs (amplitude, phase, beamcode); magnet
-            entries contribute one (BDES).
+            entries contribute one (BDES); BPM entries contribute up
+            to three PVs (x, y, tmit); PROF entries contribute up to
+            seven PVs (image, n_bits, n_col, n_row, orient_x,
+            orient_y, resolution).
 
-    Raises:
-        ValueError: If a cavity-shaped device is encountered without
-            a beampath beamcode mapping, or a device's `device_type`
-            is neither cavity-shaped nor in `_MAGNET_DES_ATTRS`.
+    Warns:
+        UserWarning: For each skipped device: a cavity-shaped device
+            without a beampath beamcode mapping, or a device whose
+            `device_type` is not supported (cavity-shaped, in
+            `_MAGNET_DES_ATTRS`, BPM, or PROF). Skipped devices
+            contribute no PVs.
     """
     beamcode = (
         _BEAM_PATH_BEAMCODE.get(beampath.upper()) if beampath else None
@@ -98,21 +120,34 @@ def get_model_pvs(devices, beampath=None):
         cs_prefix = cs_name.split(":")[0] if cs_name else ""
         if cs_prefix in _CAVITY_CS_PREFIXES:
             if beamcode is None:
-                raise ValueError(
-                    f"beampath {beampath!r} is required for beamcode "
-                    f"resolution on cavity-shaped device {mad_name!r}. "
-                    f"Supported: {list(_BEAM_PATH_BEAMCODE)}."
+                warnings.warn(
+                    f"Skipping cavity-shaped device {mad_name!r}: beampath "
+                    f"{beampath!r} is required for beamcode resolution. "
+                    f"Supported: {list(_BEAM_PATH_BEAMCODE)}.",
+                    stacklevel=2,
                 )
+                continue
             for pv in _klys_pvs(d, beamcode):
                 if pv:
                     pvs.append(pv)
         elif device_type in _MAGNET_DES_ATTRS:
             for suffix in _MAGNET_DES_ATTRS[device_type]:
                 pvs.append(f"{cs_name}:{suffix}")
+        elif device_type == "BPM":
+            for accessor in _BPM_MEAS_ACCESSORS:
+                pv = _extract_address(d, accessor)
+                if pv:
+                    pvs.append(pv)
+        elif device_type == "PROF":
+            for accessor in _PROF_MEAS_ACCESSORS:
+                pv = _extract_address(d, accessor)
+                if pv:
+                    pvs.append(pv)
         else:
-            raise ValueError(
-                f"Unsupported device type {device_type!r} for device "
-                f"{mad_name!r} (cs_name={cs_name!r}). Supported: "
-                f"{', '.join(sorted(_MAGNET_DES_ATTRS))}."
+            warnings.warn(
+                f"Skipping device {mad_name!r}: unsupported device type "
+                f"{device_type!r} (cs_name={cs_name!r}). Supported: "
+                f"{', '.join(sorted(list(_MAGNET_DES_ATTRS) + ['BPM', 'PROF']))}.",
+                stacklevel=2,
             )
     return pvs
